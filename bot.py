@@ -1,17 +1,20 @@
+import os
+import json
+import requests
 import telebot
 from telebot.types import LabeledPrice
-import requests
-import json
-import os
+from flask import Flask, request
 
-# ===== ВСТАВЬТЕ СВОИ НОВЫЕ ТОКЕНЫ =====
-TOKEN = "НОВЫЙ_ТОКЕН_BOTFATHER"
-HF_TOKEN = "НОВЫЙ_ТОКЕН_HF"
-CHANNEL_ID = "@my_art_channel"   # или числовой ID канала
-# =====================================
+# ========== КОНФИГУРАЦИЯ ==========
+# Токен бота (можно взять из переменной окружения или вписать явно)
+TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "8641239690:AAFrqVUVhGeeP0BmFmhlc6uA4XpAP9KnJEQ")
+HF_TOKEN = os.environ.get("HF_TOKEN", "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")
+CHANNEL_ID = "@my_art_channel"   # Ваш канал
 
 bot = telebot.TeleBot(TOKEN)
+app = Flask(__name__)
 
+# Файл для хранения пользователей, получивших бесплатную картинку
 FREE_USERS_FILE = "free_users.json"
 
 def load_free_users():
@@ -26,6 +29,7 @@ def save_free_users(users_set):
 
 free_users = load_free_users()
 
+# ========== ФУНКЦИИ БОТА (те же самые) ==========
 def post_to_channel(photo_path, prompt, user_name=None):
     try:
         caption = f"🎨 Запрос: {prompt[:120]}\n#aiart"
@@ -36,15 +40,37 @@ def post_to_channel(photo_path, prompt, user_name=None):
     except Exception as e:
         print(f"Ошибка отправки в канал: {e}")
 
+def generate_and_send(chat_id, prompt, user_name, is_free=False):
+    try:
+        response = requests.post(
+            "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-dev",
+            headers={"Authorization": f"Bearer {HF_TOKEN}"},
+            json={"inputs": prompt},
+            timeout=30
+        )
+        if response.status_code == 200:
+            temp_path = "temp_img.png"
+            with open(temp_path, "wb") as f:
+                f.write(response.content)
+            # Отправляем пользователю
+            bot.send_photo(chat_id, open(temp_path, "rb"))
+            # Отправляем в канал
+            post_to_channel(temp_path, prompt, user_name)
+        else:
+            bot.send_message(chat_id, "❌ Ошибка генерации. Попробуйте позже.")
+    except Exception as e:
+        bot.send_message(chat_id, f"⚠️ Ошибка: {str(e)[:100]}")
+
+# ========== ОБРАБОТЧИКИ КОМАНД ==========
 @bot.message_handler(commands=['start'])
 def start(message):
     bot.send_message(
         message.chat.id,
         "Привет! Я рисую картинки по тексту.\n"
-        "Первый раз — **бесплатно**! Просто напиши:\n"
+        "Первый раз — **бесплатно**! Напиши:\n"
         "/image кот в космосе\n\n"
         "За следующие картинки — 5 Telegram Stars 🌟\n\n"
-        "📢 Все сгенерированные картинки публикуются в канале: " + CHANNEL_ID
+        f"📢 Все работы публикуются в канале: {CHANNEL_ID}"
     )
 
 @bot.message_handler(commands=['image'])
@@ -61,7 +87,7 @@ def handle_image(message):
         bot.reply_to(message, "🎁 Бесплатная картинка! Генерирую...")
         free_users.add(user_id)
         save_free_users(free_users)
-        generate_and_send(message, prompt, user_name)
+        generate_and_send(user_id, prompt, user_name)
     else:
         bot.send_invoice(
             message.chat.id,
@@ -83,26 +109,32 @@ def after_payment(message):
     prompt = payload[4:] if payload.startswith("img_") else payload
     user_name = message.from_user.username or message.from_user.first_name
     bot.reply_to(message, "✅ Оплата получена! Генерирую...")
-    generate_and_send(message, prompt, user_name)
+    generate_and_send(message.chat.id, prompt, user_name)
 
-def generate_and_send(message, prompt, user_name):
-    try:
-        response = requests.post(
-            "https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-dev",
-            headers={"Authorization": f"Bearer {HF_TOKEN}"},
-            json={"inputs": prompt},
-            timeout=30
-        )
-        if response.status_code == 200:
-            temp_path = "temp_img.png"
-            with open(temp_path, "wb") as f:
-                f.write(response.content)
-            bot.send_photo(message.chat.id, open(temp_path, "rb"))
-            post_to_channel(temp_path, prompt, user_name)
-        else:
-            bot.send_message(message.chat.id, "❌ Ошибка генерации. Попробуй позже.")
-    except Exception as e:
-        bot.send_message(message.chat.id, f"⚠️ Ошибка: {str(e)[:100]}")
+# ========== ВЕБ-ХУК (FLASK) ==========
+@app.route('/' + TOKEN, methods=['POST'])
+def webhook():
+    if request.headers.get('content-type') == 'application/json':
+        json_string = request.get_data().decode('utf-8')
+        update = telebot.types.Update.de_json(json_string)
+        bot.process_new_updates([update])
+        return 'OK', 200
+    else:
+        return 'Bad request', 400
 
-print("Бот запущен с авторепостом в канал...")
-bot.infinity_polling()
+@app.route('/')
+def index():
+    return 'Бот работает!', 200
+
+# ========== ЗАПУСК ==========
+if __name__ == '__main__':
+    # Удаляем старый вебхук (на случай, если он был)
+    bot.remove_webhook()
+    # Устанавливаем новый вебхук. URL должен быть https://ВАШ_АДРЕС_RENDER/ТОКЕН
+    # Адрес Render вы узнаете после деплоя (например, https://my-bot.onrender.com)
+    # ПОКА ЧТО ОСТАВЬТЕ КАК ЕСТЬ, ПОТОМ ЗАМЕНИТЕ
+    webhook_url = f"https://moneybot-ksz0.onrender.com"
+    bot.set_webhook(url=webhook_url)
+    # Запускаем Flask-сервер
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host='0.0.0.0', port=port)
