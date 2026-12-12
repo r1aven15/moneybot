@@ -7,9 +7,12 @@ from flask import Flask, request
 
 # ========== КОНФИГУРАЦИЯ ==========
 # Токен бота (можно взять из переменной окружения или вписать явно)
-TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "8641239690:AAFrqVUVhGeeP0BmFmhlc6uA4XpAP9KnJEQ")
-HF_TOKEN = os.environ.get("HF_TOKEN", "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")
-CHANNEL_ID = "@my_art_channel"   # Ваш канал
+TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
+HF_TOKEN = os.environ.get("HF_TOKEN")
+CHANNEL_ID = os.environ.get("CHANNEL_ID", "@my_art_channel")
+
+if not TOKEN or not HF_TOKEN:
+    raise SystemExit("Set TELEGRAM_BOT_TOKEN and HF_TOKEN in environment")
 
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
